@@ -39,6 +39,14 @@ check "Chart SVG content type" "$(echo "$ct" | grep -q 'image/svg+xml' && echo t
 ct=$(curl -s -o /dev/null -w "%{content_type}" "$BASE/badge/gavinlinasd/self-preserve.svg")
 check "Badge SVG content type" "$(echo "$ct" | grep -q 'image/svg+xml' && echo true)"
 
+# Rendered in-Worker by resvg (src/og-png.ts). A redirect here means the
+# render threw and fell back to the static image.
+ct=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" "$BASE/og/gavinlinasd/self-preserve.png")
+check "OG PNG renders (200 image/png)" "$([ "$ct" = "200 image/png" ] && echo true)"
+
+status=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/search?q=$(printf '%%25_%.0s' {1..80})")
+check "Search tolerates wildcard-heavy query" "$([ "$status" = "200" ] && echo true)"
+
 status=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/robots.txt")
 check "robots.txt returns 200" "$([ "$status" = "200" ] && echo true)"
 

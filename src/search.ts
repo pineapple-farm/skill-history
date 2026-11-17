@@ -19,6 +19,26 @@ export const SEARCH_CACHE_CONTROL = "public, max-age=300, s-maxage=3600";
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 
+// D1 rejects LIKE patterns over 50 bytes ("LIKE or GLOB pattern too complex"),
+// far below SQLite's usual default; measured against the production database.
+// Longer searches used to 500.
+const MAX_LIKE_PATTERN_BYTES = 50;
+
+/** `%query%`, with % _ \ escaped so the user's text matches literally. */
+function likePattern(query: string): string {
+  return `%${query.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+/** Trim the query (by whole characters) until its LIKE pattern fits D1's limit. */
+function fitLikePattern(query: string): string {
+  const enc = new TextEncoder();
+  const chars = Array.from(query);
+  while (chars.length && enc.encode(likePattern(chars.join(""))).length > MAX_LIKE_PATTERN_BYTES) {
+    chars.pop();
+  }
+  return chars.join("");
+}
+
 function normaliseLimit(limit: number | undefined): number {
   if (limit === undefined || !Number.isFinite(limit) || limit < 1) return DEFAULT_LIMIT;
   return Math.min(Math.floor(limit), MAX_LIMIT);
@@ -36,7 +56,7 @@ export async function searchSkills(
   rawQuery: string,
   rawLimit: number | undefined,
 ): Promise<SearchResult[]> {
-  const query = rawQuery.trim();
+  const query = fitLikePattern(rawQuery.trim());
   const limit = normaliseLimit(rawLimit);
   if (query.length < 2) return [];
 
@@ -47,13 +67,13 @@ export async function searchSkills(
     if (hit) return (await hit.json()) as SearchResult[];
   }
 
-  const pattern = `%${query}%`;
+  const pattern = likePattern(query);
   const { results } = await db
     .prepare(
       `SELECT s.handle, s.slug, s.display_name, s.source,
               (SELECT sn.downloads FROM snapshots sn WHERE sn.skill_id = s.id ORDER BY sn.captured_at DESC LIMIT 1) AS downloads
        FROM skills s
-       WHERE s.handle LIKE ? OR s.slug LIKE ? OR s.display_name LIKE ?
+       WHERE s.handle LIKE ? ESCAPE '\\' OR s.slug LIKE ? ESCAPE '\\' OR s.display_name LIKE ? ESCAPE '\\'
        ORDER BY downloads DESC
        LIMIT ?`,
     )

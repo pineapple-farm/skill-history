@@ -19,6 +19,14 @@
     { "pattern": "skill-history.com", "custom_domain": true },
     { "pattern": "www.skill-history.com", "custom_domain": true }
   ],
+  "kv_namespaces": [
+    {
+      // Rendered /og/:handle/:slug.png images, shared across all colos (the
+      // Cache API is per-colo, so crawlers kept missing it). 24h TTL.
+      "binding": "OG_CACHE",
+      "id": "85fb323355a94d73b5c3554b5b20235b"
+    }
+  ],
   "analytics_engine_datasets": [
     {
       "binding": "MCP_ANALYTICS",

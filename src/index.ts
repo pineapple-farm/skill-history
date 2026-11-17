@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import puppeteer from "@cloudflare/puppeteer";
 import { runSweep } from "./sweep";
+import { svgToPng } from "./og-png";
 import {
   renderChartPageHtml,
   renderChartSvg,
@@ -29,6 +30,7 @@ import {
 type Env = {
   DB: D1Database;
   BROWSER: Fetcher;
+  OG_CACHE: KVNamespace;
   // Optional: per-call MCP usage logging (see src/mcp-logging.ts). Absent in
   // local dev unless configured; logging is skipped when undefined.
   MCP_ANALYTICS?: AnalyticsEngineDataset;
@@ -63,7 +65,7 @@ app.use("*", async (c, next) => {
 // Caveats:
 //   - The cache is per data centre: a route renders once per colo per TTL.
 //   - Only 200 responses whose Cache-Control includes `public` are stored.
-//   - /og/* keeps its own entries (Browser Rendering output); /mcp is
+//   - /og/* keeps its own entries (edge cache + KV, see the /og routes); /mcp is
 //     JSON-RPC over POST and can't be keyed by URL.
 const EDGE_CACHE_SKIP = [/^\/og\//, /^\/mcp$/];
 
@@ -1120,12 +1122,18 @@ app.get("/og/blog/:slugPng", async (c) => {
     if (!data) return c.redirect(STONKS_FALLBACK);
 
     const html = renderBlogOgHtml(data);
+    // Browser Run bills while the session is open; always close it, or a
+    // failed render leaves it running (and counted as concurrent) until timeout.
     const browser = await puppeteer.launch(c.env.BROWSER);
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1200, height: 630 });
-    await page.setContent(html, { waitUntil: "networkidle0" });
-    const png = await page.screenshot({ type: "png" });
-    await browser.close();
+    let png: Uint8Array;
+    try {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1200, height: 630 });
+      await page.setContent(html, { waitUntil: "networkidle0" });
+      png = await page.screenshot({ type: "png" });
+    } finally {
+      await browser.close();
+    }
 
     const isCurrent = isCurrentWeek(monday);
     const cacheControl = isCurrent
@@ -1154,12 +1162,33 @@ app.get("/og/:handle/:slugPng", async (c) => {
 
   const STONKS_FALLBACK = "https://raw.githubusercontent.com/pineapple-farm/skill-history/main/public/og-image.jpg";
 
+  const OG_TTL = 86400; // snapshots land once a day; a day-old preview is fine
+  // maxAge is the time left on the KV entry, so a KV hit re-cached at the edge
+  // can't stretch an image's lifetime past OG_TTL in total.
+  const pngResponse = (png: ArrayBuffer | Uint8Array, maxAge = OG_TTL) =>
+    new Response(png, {
+      headers: {
+        "Content-Type": "image/png",
+        "Cache-Control": `public, max-age=${maxAge}, s-maxage=${maxAge}`,
+      },
+    });
+
   try {
-    // Check CF cache first
+    // 1. Per-colo edge cache (free, fastest).
     const cacheKey = new Request(`https://skill-history.com/og/${handle}/${slug}.png`);
     const cache = caches.default;
     const cached = await cache.match(cacheKey);
     if (cached) return cached;
+
+    // 2. KV, shared across colos, so a crawler hitting a new colo doesn't re-render.
+    const kvKey = `og:${handle}/${slug}`;
+    const stored = await c.env.OG_CACHE.getWithMetadata<{ expiresAt: number }>(kvKey, "arrayBuffer");
+    if (stored.value) {
+      const left = Math.floor(((stored.metadata?.expiresAt ?? 0) - Date.now()) / 1000);
+      const response = pngResponse(stored.value, Math.max(60, Math.min(OG_TTL, left)));
+      c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+      return response;
+    }
 
     const data = await loadSkillAndSnapshots(c.env.DB, handle, slug);
     if (!data) {
@@ -1171,25 +1200,18 @@ app.get("/og/:handle/:slugPng", async (c) => {
       ? renderEmptySvg(data.skill)
       : renderChartSvg(data.skill, data.snapshots);
 
-    const html = `<!DOCTYPE html><html><head><style>body{margin:0;padding:0;}</style></head><body>${svgContent}</body></html>`;
-
-    const browser = await puppeteer.launch(c.env.BROWSER);
-    const page = await browser.newPage();
-    await page.setViewport({ width: 600, height: 300 });
-    await page.setContent(html, { waitUntil: "networkidle0" });
-    const png = await page.screenshot({ type: "png" });
-    await browser.close();
-
-    const response = new Response(png, {
-      headers: {
-        "Content-Type": "image/png",
-        "Cache-Control": "public, max-age=86400, s-maxage=86400",
-      },
-    });
-
-    // Store in CF cache
-    c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
-
+    // 3. Render in-Worker with resvg; no Browser Run session (see src/og-png.ts).
+    const png = await svgToPng(svgContent);
+    const response = pngResponse(png);
+    c.executionCtx.waitUntil(
+      Promise.all([
+        cache.put(cacheKey, response.clone()),
+        c.env.OG_CACHE.put(kvKey, png, {
+          expirationTtl: OG_TTL,
+          metadata: { expiresAt: Date.now() + OG_TTL * 1000 },
+        }),
+      ]),
+    );
     return response;
   } catch (err) {
     console.error(`[og] error generating OG image for ${handle}/${slug}`, err);
