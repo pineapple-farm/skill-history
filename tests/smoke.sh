@@ -50,6 +50,15 @@ check "Search tolerates wildcard-heavy query" "$([ "$status" = "200" ] && echo t
 status=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/robots.txt")
 check "robots.txt returns 200" "$([ "$status" = "200" ] && echo true)"
 
+robots=$(curl -s "$BASE/robots.txt")
+check "robots.txt blocks AhrefsBot + SemrushBot, allows others" "$(echo "$robots" | python3 -c '
+import sys
+from urllib.robotparser import RobotFileParser
+rp = RobotFileParser(); rp.parse(sys.stdin.read().splitlines())
+u = "https://skill-history.com/gavinlinasd/self-preserve"
+ok = not rp.can_fetch("AhrefsBot", u) and not rp.can_fetch("SemrushBot", u) and rp.can_fetch("Googlebot", u) and rp.can_fetch("ClaudeBot", u)
+print("true" if ok else "false")')"
+
 status=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/sitemap.xml")
 check "sitemap.xml returns 200" "$([ "$status" = "200" ] && echo true)"
 

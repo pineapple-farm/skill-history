@@ -557,9 +557,23 @@ ${GA_TAG}
 </html>`);
 });
 
+// SEO-tool crawlers (backlink/keyword databases for paid products) don't
+// affect search ranking and were ~25-30% of all requests. Search engines and
+// AI crawlers stay allowed: they're how people and agents find the site.
 app.get("/robots.txt", (c) => {
   return c.text(
-    `User-agent: *\nAllow: /\nSitemap: https://skill-history.com/sitemap.xml`,
+    [
+      "User-agent: AhrefsBot",
+      "Disallow: /",
+      "",
+      "User-agent: SemrushBot",
+      "Disallow: /",
+      "",
+      "User-agent: *",
+      "Allow: /",
+      "",
+      "Sitemap: https://skill-history.com/sitemap.xml",
+    ].join("\n"),
   );
 });
 
