@@ -57,19 +57,38 @@ export async function svgToPng(svg: string): Promise<Uint8Array> {
  *   WOFF data URI (dead weight to parse) and the 🍍 (would render as tofu).
  *   The @media dark block is ignored, which is what we want: OG images are light.
  * - The xkcdify filter region is the whole canvas, and resvg recomputes the
- *   turbulence per filtered element: ~150 dots took ~8s of CPU. Dots and the
- *   curve get a copy of the filter sized to their own bounding box (~400ms total).
- *   <line>s keep the canvas-sized one: a horizontal/vertical line has a
- *   zero-height/width bbox, which would make a bbox-relative region disappear.
+ *   turbulence per filtered element: ~150 dots took ~8s of CPU. Each element
+ *   gets a copy of the filter sized to just itself (~80ms total, same output):
+ *   - dots and the curve: a bbox-relative region;
+ *   - <line>s: a user-space band around the line. A horizontal/vertical line
+ *     has a zero-height/width bbox, so a bbox-relative region would hide it.
  */
-function prepareSvg(svg: string): string {
+export function prepareSvg(svg: string): string {
+  svg = svg.replace(/@font-face\{[^}]*\}/, "").replace(/&#160;🍍/g, "");
+
+  const filter = svg.match(/<filter id="xkcdify"[^>]*>(.*?)<\/filter>/);
+  if (!filter) return svg; // markup changed; render as-is (slow but correct)
+  const primitives = filter[1];
+
+  let lineFilters = "";
+  let n = 0;
+  svg = svg.replace(/<line([^>]*) filter="url\(#xkcdify\)"/g, (whole, attrs: string) => {
+    const num = (k: string) => parseFloat(attrs.match(new RegExp(` ${k}="([-\\d.]+)"`))?.[1] ?? "NaN");
+    const [x1, y1, x2, y2] = [num("x1"), num("y1"), num("x2"), num("y2")];
+    if (![x1, y1, x2, y2].every(Number.isFinite)) return whole;
+    const id = `xkcdify-l${n++}`;
+    const x = Math.min(x1, x2) - 10;
+    const y = Math.min(y1, y2) - 10;
+    const w = Math.abs(x2 - x1) + 20;
+    const h = Math.abs(y2 - y1) + 20;
+    lineFilters += `<filter id="${id}" filterUnits="userSpaceOnUse" x="${x}" y="${y}" width="${w}" height="${h}">${primitives}</filter>`;
+    return `<line${attrs} filter="url(#${id})"`;
+  });
+
   return svg
-    .replace(/@font-face\{[^}]*\}/, "")
-    .replace(/&#160;🍍/g, "")
     .replace(
-      /<filter id="xkcdify"[^>]*>(.*?)<\/filter>/,
-      (whole, body) =>
-        `${whole}<filter id="xkcdify-bb" x="-20%" y="-20%" width="140%" height="140%">${body}</filter>`,
+      filter[0],
+      () => `${filter[0]}${lineFilters}<filter id="xkcdify-bb" x="-20%" y="-20%" width="140%" height="140%">${primitives}</filter>`,
     )
     .replace(/<(circle|path)([^>]*) filter="url\(#xkcdify\)"/g, '<$1$2 filter="url(#xkcdify-bb)"');
 }

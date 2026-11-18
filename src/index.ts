@@ -985,6 +985,17 @@ app.get("/api/search", async (c) => {
 });
 
 app.all("/mcp", async (c) => {
+  // GET opens the optional server→client SSE stream. A stateless server has
+  // nothing to push, so the stream never sent a byte, the runtime killed it as
+  // hung, and the client reconnected: one exception per retry (e.g. a single
+  // WorkBuddy client produced ~18k/day). The MCP spec says to answer 405 when
+  // no SSE stream is offered; clients then stop asking.
+  if (c.req.method === "GET") {
+    return c.text("SSE stream not supported; POST JSON-RPC requests to /mcp", 405, {
+      Allow: "POST, DELETE",
+    });
+  }
+
   // Record per-call usage without blocking the response. Clone the request so
   // reading the JSON-RPC body here doesn't consume the stream the transport
   // needs. POST carries the JSON-RPC payload; other methods have no body.

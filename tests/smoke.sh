@@ -77,6 +77,10 @@ check "Search rejects 1 char" "$(echo "$body" | python3 -c 'import sys,json; d=j
 body=$(curl -s "$BASE/api/search?q=gavinlinasd")
 check "Search by handle" "$(echo "$body" | python3 -c 'import sys,json; d=json.load(sys.stdin); print("true" if any(r["handle"]=="gavinlinasd" for r in d.get("results",[])) else "false")' 2>/dev/null)"
 
+# Stateless server: GET (SSE stream) must be refused, not left to hang.
+status=$(curl -s -o /dev/null --max-time 10 -w "%{http_code}" "$BASE/mcp")
+check "MCP GET returns 405" "$([ "$status" = "405" ] && echo true)"
+
 body=$(curl -s -X POST "$BASE/mcp" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
